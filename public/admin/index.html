@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Админ‑панель</title>
+    <style>
+        /* === Base (mobile‑first) === */
+        :root {
+            --space: 12px;
+            --radius: 12px;
+            --border: 1px solid #e5e7eb; /* slate-200 */
+        }
+        html, body { height: 100%; }
+        body {
+            font-family: system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, sans-serif;
+            margin: 0;
+            padding: calc(12px + env(safe-area-inset-top)) 12px env(safe-area-inset-bottom) 12px;
+            background: #ffffff;
+            color: #0f172a; /* slate-900 */
+            -webkit-text-size-adjust: 100%;
+            text-size-adjust: 100%;
+            touch-action: manipulation;
+        }
+
+        header {
+            display: grid;
+            gap: var(--space);
+            grid-template-columns: 1fr; /* stack on mobile */
+            align-items: center;
+            margin-bottom: var(--space);
+        }
+        header strong { font-size: 18px; }
+
+        input, select, button {
+            font-size: 16px; /* prevent iOS zoom on focus */
+            padding: 12px 12px;
+            border-radius: 10px;
+            border: var(--border);
+            background: #fff;
+        }
+        button {
+            cursor: pointer;
+            border: none;
+            background: #0ea5e9; /* sky-500 */
+            color: #fff;
+            font-weight: 600;
+            box-shadow: 0 1px 2px rgba(0,0,0,.06);
+            min-height: 44px; /* comfortable touch target */
+        }
+        button:active { transform: translateY(1px); }
+        button.secondary { background: #e2e8f0; color: #0f172a; }
+
+        .tag { padding: 2px 8px; border-radius: 999px; font-size: 12px; background:#f1f5f9; }
+
+        /* === Table/Card responsive === */
+        .table-wrap { width: 100%; }
+        table { width: 100%; border-collapse: collapse; }
+        thead th { text-align: left; font-weight: 700; padding: 8px; font-size: 14px; background:#fafafa; position: sticky; top: 0; z-index: 1; }
+        tbody td { border-bottom: 1px solid #eee; padding: 8px; font-size: 14px; }
+
+        /* Small screens: turn rows into cards */
+        @media (max-width: 480px) {
+            thead { display: none; }
+            table, tbody, tr, td { display: block; width: 100%; }
+            tbody { display: grid; gap: var(--space); }
+            tr {
+                border: var(--border);
+                border-radius: var(--radius);
+                padding: 10px 12px;
+                box-shadow: 0 1px 2px rgba(0,0,0,.06);
+                background: #fff;
+            }
+            td {
+                border: none;
+                padding: 6px 0;
+                display: flex;
+                align-items: flex-start;
+                justify-content: space-between;
+                gap: 12px;
+                word-break: break-word;
+            }
+            td::before {
+                content: attr(data-label);
+                font-weight: 600;
+                color: #64748b; /* slate-500 */
+                flex: 0 0 40%;
+                max-width: 50%;
+            }
+            .row-actions {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 8px;
+                padding-top: 8px;
+            }
+            .row-actions button { width: 100%; }
+        }
+
+        /* Larger screens: classic table + horizontal toolbar */
+        @media (min-width: 481px) {
+            header {
+                grid-template-columns: auto 160px 120px minmax(220px, 1fr) auto auto;
+                align-items: center;
+            }
+            header strong { margin-right: 8px; }
+            button { padding: 10px 12px; }
+            .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+        }
+    </style>
+</head>
+<body>
+<header>
+    <strong>Регистрации</strong>
+    <select id="status">
+        <option value="">Все</option>
+        <option value="awaiting_payment">Ожидает оплаты</option>
+        <option value="paid">Оплачено</option>
+        <option value="checked_in">Прошёл</option>
+    </select>
+    <input id="eventId" type="number" inputmode="numeric" min="1" placeholder="Event ID" />
+    <input id="q" placeholder="Поиск: имя/email/телефон" autocapitalize="none" autocomplete="off" autocorrect="off" />
+    <button id="reload" class="secondary">Обновить</button>
+    <button id="export">Экспорт CSV</button>
+</header>
+
+<div class="table-wrap">
+    <table id="grid">
+        <thead>
+        <tr>
+            <th>ID</th><th>Event</th><th>#</th><th>Статус</th>
+            <th>Имя</th><th>Email</th><th>Телефон</th>
+            <th>Создан</th><th>Оплачен</th><th>Проход</th><th>Действия</th>
+        </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+</div>
+
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>
+    const tg = window.Telegram?.WebApp;
+    tg?.ready();
+    tg?.expand();
+
+    const $ = (id) => document.getElementById(id);
+    const tbody = document.querySelector('#grid tbody');
+
+    function initData() {
+        return tg?.initData || '';
+    }
+
+    async function api(path, opts = {}) {
+        const res = await fetch(path, {
+            ...opts,
+            headers: {
+                'Content-Type': 'application/json',
+                'x-telegram-init-data': initData(),
+                ...(opts.headers || {})
+            }
+        });
+        if (!res.ok) throw new Error(await res.text());
+        return res.headers.get('content-type')?.includes('text/csv') ? res.text() : res.json();
+    }
+
+    const fmt = (dt) => {
+        if (!dt) return '';
+        try {
+            return new Date(dt).toLocaleString('ru-RU');
+        } catch {
+            return String(dt);
+        }
+    };
+
+    async function load() {
+        tbody.innerHTML = '<tr><td data-label="Загрузка" style="padding:12px">Загрузка…</td></tr>';
+        const qs = new URLSearchParams();
+        if ($('status').value) qs.set('status', $('status').value);
+        if ($('eventId').value) qs.set('eventId', $('eventId').value);
+        if ($('q').value) qs.set('q', $('q').value);
+
+        const data = await api('/api/admin/registrations?' + qs.toString());
+        tbody.innerHTML = '';
+
+        (data.rows || []).forEach((r) => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+          <td data-label="ID">${r.id}</td>
+          <td data-label="Event">${r.event_id}</td>
+          <td data-label="#">${r.ticket_no ?? ''}</td>
+          <td data-label="Статус"><span class="tag">${r.status}</span></td>
+          <td data-label="Имя">${r.full_name ?? ''}</td>
+          <td data-label="Email">${r.email ?? ''}</td>
+          <td data-label="Телефон">${r.phone ?? ''}</td>
+          <td data-label="Создан">${fmt(r.created_at)}</td>
+          <td data-label="Оплачен">${fmt(r.paid_at)}</td>
+          <td data-label="Проход">${fmt(r.checked_in_at)}</td>
+          <td data-label="Действия" class="row-actions">
+            <button data-act="paid" data-id="${r.id}">Оплатил</button>
+            <button data-act="resend" data-id="${r.id}">Выслать QR</button>
+          </td>
+        `;
+            tbody.appendChild(tr);
+        });
+
+        if (!tbody.children.length) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = '<td data-label="Пусто" style="padding:12px">Ничего не найдено</td>';
+            tbody.appendChild(tr);
+        }
+    }
+
+    tbody.addEventListener('click', async (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        const id = btn.dataset.id;
+        const act = btn.dataset.act;
+        try {
+            if (act === 'paid') {
+                await api('/api/admin/registrations/' + id + '/mark-paid', { method: 'POST', body: '{}' });
+                await load();
+                tg?.showPopup?.({ title: 'Готово', message: 'Отмечено как оплачено' });
+            }
+            if (act === 'resend') {
+                await api('/api/admin/registrations/' + id + '/resend-qr', { method: 'POST', body: '{}' });
+                tg?.showPopup?.({ title: 'Отправлено', message: 'QR отправлен пользователю в чат' });
+            }
+        } catch (err) {
+            tg?.showPopup?.({ title: 'Ошибка', message: String(err).slice(0, 200) });
+        }
+    });
+
+    $('reload').onclick = load;
+    $('export').onclick = async () => {
+        const qs = new URLSearchParams();
+        if ($('status').value) qs.set('status', $('status').value);
+        if ($('eventId').value) qs.set('eventId', $('eventId').value);
+        const csv = await api('/api/admin/registrations/export.csv?' + qs.toString());
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'registrations.csv';
+        a.rel = 'noopener';
+        a.click();
+        URL.revokeObjectURL(a.href);
+    };
+
+    // Initial load
+    load().catch((err) => tg?.showPopup?.({ title: 'Ошибка', message: String(err) }));
+</script>
+</body>
+</html>

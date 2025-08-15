@@ -1,0 +1,26 @@
+# Node
+node_modules/
+npm-debug.log*
+yarn-error.log
+pnpm-debug.log
+dist/
+.build/
+.cache/
+.tmp/
+
+# TypeScript
+*.tsbuildinfo
+
+# Env & секреты
+.env
+.env.*
+*.local
+
+# OS/IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Docker
+*.pid

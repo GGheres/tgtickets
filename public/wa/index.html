@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="format-detection" content="telephone=no,email=no,address=no">
+  <title>Регистрация</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: #f9fafb;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #6b7280;
+      --primary: #2563eb;
+      --primary-strong: #1d4ed8;
+      --radius: 12px;
+      --space: 14px;
+      --tg-bottom: 0px;
+      --bg-image: url('https://images.unsplash.com/photo-1462332420958-a05d1e002413?auto=format&fit=crop&w=1600&q=60');
+    }
+    html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+    body { padding: calc(18px + env(safe-area-inset-top)) 12px calc(18px + env(safe-area-inset-bottom) + var(--tg-bottom, 0px)) 12px; }
+    .wrap { max-width: 640px; margin: 0 auto; }
+    .card { background: var(--card); border-radius: var(--radius); box-shadow: 0 2px 8px rgba(0,0,0,0.05); padding: 20px; }
+    .title { font-size: 20px; font-weight: 700; margin: 0 0 10px; }
+    .subtitle { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
+    form { display: grid; gap: 14px; }
+    .field { display: grid; gap: 6px; }
+    .label { font-size: 14px; color: var(--muted); font-weight: 600; }
+    input { font-size: 16px; padding: 12px; border: 1px solid #d1d5db; border-radius: var(--radius); width: 100%; box-sizing: border-box; }
+    input:focus { border-color: var(--primary); outline: none; box-shadow: 0 0 0 3px rgba(37,99,235,0.2); }
+    input::placeholder { color: #9ca3af; }
+    .btn { height: 48px; border: none; border-radius: var(--radius); background: var(--primary); color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; }
+    .btn:active { background: var(--primary-strong); }
+    .btn[disabled] { opacity: 0.6; cursor: not-allowed; }
+    .footer { margin-top: 12px; font-size: 12px; color: var(--muted); text-align: center; }
+    /* Космический фон с мягкой белой вуалью для читаемости */
+    body {
+      background:
+              linear-gradient(to bottom, rgba(249,250,251,.94), rgba(249,250,251,.94)),
+              var(--bg-image), var(--bg);
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1 class="title">Регистрация на событие</h1>
+    <p class="subtitle">Заполните контактные данные. После отправки бот пришлёт реквизиты для оплаты и ссылку для загрузки чека.</p>
+    <form id="f" novalidate>
+      <div class="field">
+        <label class="label" for="fullName">ФИО</label>
+        <input id="fullName" name="fullName" type="text" placeholder="Напр.: Иванов Иван" autocomplete="name" required />
+      </div>
+      <div class="field">
+        <label class="label" for="email">Email</label>
+        <input id="email" name="email" type="email" placeholder="you@example.com" autocomplete="email" inputmode="email" required />
+      </div>
+      <div class="field">
+        <label class="label" for="phone">Телефон</label>
+        <input id="phone" name="phone" type="tel" placeholder="+7 999 123‑45‑67" autocomplete="tel" inputmode="tel" required />
+      </div>
+      <button class="btn" id="submit" type="submit">Отправить</button>
+    </form>
+    <p class="footer">Отправляя данные, вы соглашаетесь с обработкой персональных данных.</p>
+  </div>
+</div>
+<script>
+  const tg = window.Telegram?.WebApp;
+  tg?.ready();
+  tg?.expand();
+  const $ = (s) => document.querySelector(s);
+  (function applyViewport(){
+    if (!tg) return;
+    const setSizes = () => {
+      if (typeof tg.viewportHeight === 'number') document.documentElement.style.setProperty('--vh', tg.viewportHeight + 'px');
+      if (typeof tg.bottomBarHeight === 'number') document.documentElement.style.setProperty('--tg-bottom', tg.bottomBarHeight + 'px');
+    };
+    setSizes();
+    tg.onEvent && tg.onEvent('viewportChanged', setSizes);
+  })();
+  $('#f').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = Object.fromEntries(new FormData(e.target).entries());
+    try {
+      $('#submit').disabled = true;
+      const res = await fetch('/api/registrations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initData: tg?.initData, form, eventId: 1 })
+      });
+      const data = await res.json();
+      if (res.ok && (data.ok ?? true)) {
+        tg?.showAlert('Данные получены. Реквизиты оплаты отправлены в чат бота. Загрузите туда фото чека — билет придёт автоматически.');
+        tg?.close?.();
+      } else {
+        tg?.showAlert('Ошибка регистрации: ' + (data.error || 'попробуйте снова позже'));
+      }
+    } catch (e) {
+      tg?.showAlert('Сетeвая ошибка. Попробуйте ещё раз.');
+    } finally {
+      $('#submit').disabled = false;
+    }
+  });
+</script>
+</body>
+</html>

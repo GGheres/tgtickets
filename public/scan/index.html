@@ -1,0 +1,197 @@
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Сканер</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        body { font-family: system-ui,-apple-system,Segoe UI,Roboto,sans-serif; padding:16px; }
+        .row { display:flex; gap:8px; align-items:center; margin-bottom:12px; }
+        #start, #restart { padding:10px 14px; font-size:16px; border:none; border-radius:10px; cursor:pointer; }
+        select { padding:8px; font-size:15px; border-radius:8px; }
+        video { width:100%; border-radius:12px; background:#000; }
+        #status { margin-top:12px; font-size:16px; }
+        .ok { color:#0a7a32; }
+        .warn { color:#b35b00; }
+        .err { color:#b00020; }
+    </style>
+</head>
+<body>
+<h3>Сканер QR</h3>
+
+<div class="row">
+    <button id="start">Запустить сканер</button>
+    <button id="restart" style="display:none">Перезапустить</button>
+    <select id="camera" style="display:none"></select>
+</div>
+
+<!-- для iOS/WebView обязательно -->
+<video id="preview" autoplay muted playsinline></video>
+<div id="status">Нажмите «Запустить сканер», чтобы дать доступ к камере.</div>
+
+<script>
+    const tg = window.Telegram.WebApp;
+    tg.ready();
+
+    const video = document.getElementById('preview');
+    const startBtn = document.getElementById('start');
+    const restartBtn = document.getElementById('restart');
+    const cameraSel = document.getElementById('camera');
+    const setStatus = (t, cls='') => {
+        const el = document.getElementById('status');
+        el.className = cls;
+        el.textContent = t;
+    };
+
+    // iOS требования для авто-видео
+    video.muted = true;
+    video.playsInline = true;
+
+    let BrowserQRCodeReader;
+    let reader = null;
+    let currentDeviceId = null;
+    let handling = false;    // чтобы не срабатывало по 100 раз на один и тот же кадр
+    let currentStream = null;
+
+    function beep(ms = 180, freq = 880) {
+        try {
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+            osc.connect(gain); gain.connect(ctx.destination);
+            osc.start();
+            setTimeout(() => { osc.stop(); ctx.close(); }, ms);
+        } catch {}
+    }
+
+    function pickBackCamera(devices) {
+        const back = devices.find(d => /back|rear|environment|зад/i.test(d.label || ''));
+        return (back || devices[0] || {}).deviceId || null;
+    }
+
+    async function ensureZXing() {
+        if (BrowserQRCodeReader) return;
+        try {
+            ({ BrowserQRCodeReader } = await import('https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm'));
+        } catch {
+            await new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                s.src = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.0';
+                s.onload = resolve; s.onerror = reject;
+                document.head.appendChild(s);
+            });
+            // @ts-ignore
+            BrowserQRCodeReader = ZXing.BrowserQRCodeReader;
+        }
+    }
+
+    async function stopAll() {
+        try { reader?.reset?.(); } catch {}
+        if (currentStream) {
+            currentStream.getTracks().forEach(t => t.stop());
+            currentStream = null;
+        }
+    }
+
+    async function start() {
+        startBtn.disabled = true;
+        setStatus('Запрашиваю доступ к камере…');
+
+        try {
+            // 1) Берём любой стрим, чтобы появились label у устройств
+            const tmp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+            tmp.getTracks().forEach(t => t.stop());
+
+            // 2) Список камер → предпочесть заднюю
+            const all = await navigator.mediaDevices.enumerateDevices();
+            const cams = all.filter(d => d.kind === 'videoinput');
+            if (!cams.length) {
+                setStatus('Камера не найдена', 'err');
+                startBtn.disabled = false;
+                return;
+            }
+
+            cameraSel.innerHTML = '';
+            cams.forEach(d => {
+                const opt = document.createElement('option');
+                opt.value = d.deviceId;
+                opt.textContent = d.label || `Камера ${cameraSel.length+1}`;
+                cameraSel.appendChild(opt);
+            });
+            currentDeviceId = pickBackCamera(cams);
+            cameraSel.value = currentDeviceId;
+            cameraSel.style.display = cams.length > 1 ? '' : 'none';
+            restartBtn.style.display = '';
+
+            // 3) Запрашиваем стрим именно с выбранной камеры
+            await stopAll();
+            currentStream = await navigator.mediaDevices.getUserMedia({
+                video: { deviceId: { exact: currentDeviceId } },
+                audio: false
+            });
+            video.srcObject = currentStream;
+            await video.play().catch(()=>{});
+
+            // 4) Грузим ZXing и запускаем декодер
+            await ensureZXing();
+            reader = new BrowserQRCodeReader();
+
+            handling = false;
+            setStatus('Наведи камеру на QR-билет…');
+
+            await reader.decodeFromVideoDevice(currentDeviceId, video, async (result, err) => {
+                if (result && !handling) {
+                    handling = true;
+
+                    const text = result.getText();
+                    setStatus('✅ QR-код считан', 'ok');   // ← ЯВНЫЙ текст при успехе
+                    try { navigator.vibrate?.(50); } catch {}
+                    beep();
+
+                    // Отправляем на сервер для чек-ина
+                    const managerTgId = tg.initDataUnsafe?.user?.id;
+                    try {
+                        const resp = await fetch('/api/checkin', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ token: text, managerTgId })
+                        }).then(r => r.json());
+
+                        if (resp.status === 'first') setStatus('✅ QR-код считан · Пропуск подтверждён (впервые)', 'ok');
+                        else if (resp.status === 'duplicate') setStatus('⚠️ QR-код считан · Посетитель уже проходил', 'warn');
+                        else if (resp.status === 'forbidden') setStatus('🚫 Нет прав менеджера', 'err');
+                        else setStatus('❌ QR-код считан · Билет недействителен', 'err');
+                    } catch {
+                        setStatus('QR-код считан, но ошибка сети при проверке билета', 'warn');
+                    }
+
+                    // При желании можно автоматически продолжить сканирование через секунду:
+                    setTimeout(() => { handling = false; }, 1000);
+                }
+            });
+        } catch (e) {
+            setStatus('Не удалось запустить камеру: ' + (e?.message || e), 'err');
+            startBtn.disabled = false;
+        }
+    }
+
+    startBtn.addEventListener('click', start);
+
+    restartBtn.addEventListener('click', async () => {
+        await stopAll();
+        startBtn.disabled = false;
+        setStatus('Сканер перезапущен. Нажмите «Запустить сканер».');
+    });
+
+    cameraSel.addEventListener('change', async () => {
+        currentDeviceId = cameraSel.value;
+        await stopAll();
+        startBtn.disabled = false;
+        setStatus('Выбрана другая камера. Нажмите «Запустить сканер».');
+    });
+</script>
+</body>
+</html>
